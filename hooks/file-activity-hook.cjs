@@ -15,6 +15,9 @@ const LOG_FILE = process.platform === 'win32'
   ? path.join(process.env.TEMP || 'C:\\Temp', 'codemap-hook.log')
   : '/tmp/codemap-hook.log';
 
+// Track pending requests to prevent early exit
+let pendingRequests = 0;
+
 // Read JSON from stdin
 let inputData = '';
 process.stdin.setEncoding('utf8');
@@ -25,8 +28,15 @@ process.stdin.on('end', () => {
   } catch (e) {
     log(`ERROR: ${e.message}`);
   }
-  // Always exit successfully to not block Claude Code
-  process.exit(0);
+  // Wait for pending requests to complete before exiting
+  const checkAndExit = () => {
+    if (pendingRequests <= 0) {
+      process.exit(0);
+    } else {
+      setTimeout(checkAndExit, 50);
+    }
+  };
+  checkAndExit();
 });
 
 // Handle stdin timeout (if no data comes)
@@ -45,6 +55,8 @@ function postJSON(endpoint, data) {
   const url = new URL(endpoint, SERVER_URL);
   const postData = JSON.stringify(data);
 
+  pendingRequests++;
+
   const req = http.request({
     hostname: url.hostname,
     port: url.port,
@@ -57,7 +69,8 @@ function postJSON(endpoint, data) {
     timeout: 2000
   });
 
-  req.on('error', () => {}); // Ignore errors
+  req.on('error', () => { pendingRequests--; });
+  req.on('response', (res) => { res.resume(); pendingRequests--; });
   req.write(postData);
   req.end();
 }

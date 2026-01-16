@@ -33,12 +33,14 @@ export async function getHotFolders(
 
   try {
     // Get last 500 commits' changed files
+    // Use cross-platform git command (no shell pipes)
     const { stdout } = await execAsync(
-      'git log --name-only --pretty=format: -n 500 2>/dev/null | grep -v "^$" | head -2000',
+      'git log --name-only --pretty=format: -n 500',
       { cwd: projectRoot, maxBuffer: 10 * 1024 * 1024 }
     );
 
-    const files = stdout.trim().split('\n').filter(Boolean);
+    // Filter empty lines and limit in JS instead of shell
+    const files = stdout.trim().split('\n').filter(Boolean).slice(0, 2000);
 
     // Aggregate by parent folder
     const folderCounts = new Map<string, { count: number; files: string[] }>();

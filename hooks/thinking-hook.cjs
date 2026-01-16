@@ -25,8 +25,15 @@ process.stdin.on('end', () => {
   } catch (e) {
     log(`ERROR: ${e.message}`);
   }
-  // Always exit successfully to not block Claude Code
-  process.exit(0);
+  // Wait for pending requests to complete before exiting
+  const checkAndExit = () => {
+    if (pendingRequests <= 0) {
+      process.exit(0);
+    } else {
+      setTimeout(checkAndExit, 50);
+    }
+  };
+  checkAndExit();
 });
 
 // Handle stdin timeout (if no data comes)
@@ -41,9 +48,14 @@ function log(message) {
   }
 }
 
+// Track pending requests to prevent early exit
+let pendingRequests = 0;
+
 function postJSON(endpoint, data) {
   const url = new URL(endpoint, SERVER_URL);
   const postData = JSON.stringify(data);
+
+  pendingRequests++;
 
   const req = http.request({
     hostname: url.hostname,
@@ -57,7 +69,14 @@ function postJSON(endpoint, data) {
     timeout: 2000
   });
 
-  req.on('error', () => {}); // Ignore errors
+  req.on('error', (e) => {
+    log(`POST error: ${e.message}`);
+    pendingRequests--;
+  });
+  req.on('response', (res) => {
+    res.resume(); // Consume response
+    pendingRequests--;
+  });
   req.write(postData);
   req.end();
 }
