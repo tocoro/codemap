@@ -3,42 +3,42 @@
   "hooks": {
     "beforeReadFile": [
       {
-        "command": "/Users/james/code/codemap/hooks/file-activity-hook.sh read-start"
+        "command": "node \"C:/Users/tocor/Documents/_repo/codemap/hooks/file-activity-hook.cjs\" read-start"
       }
     ],
     "afterFileEdit": [
       {
-        "command": "/Users/james/code/codemap/hooks/file-activity-hook.sh write-end"
+        "command": "node \"C:/Users/tocor/Documents/_repo/codemap/hooks/file-activity-hook.cjs\" write-end"
       }
     ],
     "beforeShellExecution": [
       {
-        "command": "/Users/james/code/codemap/hooks/thinking-hook.sh thinking-end"
+        "command": "node \"C:/Users/tocor/Documents/_repo/codemap/hooks/thinking-hook.cjs\" thinking-end"
       }
     ],
     "afterShellExecution": [
       {
-        "command": "/Users/james/code/codemap/hooks/thinking-hook.sh thinking-start"
+        "command": "node \"C:/Users/tocor/Documents/_repo/codemap/hooks/thinking-hook.cjs\" thinking-start"
       }
     ],
     "beforeMCPExecution": [
       {
-        "command": "/Users/james/code/codemap/hooks/thinking-hook.sh thinking-end"
+        "command": "node \"C:/Users/tocor/Documents/_repo/codemap/hooks/thinking-hook.cjs\" thinking-end"
       }
     ],
     "afterMCPExecution": [
       {
-        "command": "/Users/james/code/codemap/hooks/thinking-hook.sh thinking-start"
+        "command": "node \"C:/Users/tocor/Documents/_repo/codemap/hooks/thinking-hook.cjs\" thinking-start"
       }
     ],
     "afterAgentThought": [
       {
-        "command": "/Users/james/code/codemap/hooks/thinking-hook.sh thinking-start"
+        "command": "node \"C:/Users/tocor/Documents/_repo/codemap/hooks/thinking-hook.cjs\" thinking-start"
       }
     ],
     "beforeSubmitPrompt": [
       {
-        "command": "/Users/james/code/codemap/hooks/thinking-hook.sh thinking-end"
+        "command": "node \"C:/Users/tocor/Documents/_repo/codemap/hooks/thinking-hook.cjs\" thinking-end"
       }
     ]
   }

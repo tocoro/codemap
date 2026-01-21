@@ -7,6 +7,7 @@ import { WebSocketManager } from './websocket.js';
 import { ActivityStore } from './activity-store.js';
 import { getHotFolders, clearCache as clearGitCache } from './git-activity.js';
 import { FileActivityEvent, ThinkingEvent, AgentThinkingState } from './types.js';
+import { query } from '@anthropic-ai/claude-agent-sdk';
 
 const PORT = 5174; // Fixed port - never change
 
@@ -508,6 +509,340 @@ app.post('/api/git-commit', async (_req, res) => {
 // Load persisted state before starting server
 loadAgentState();
 
+// ============================================================
+// Chat API - Run Claude Agent SDK and stream responses
+// ============================================================
+
+// Track active chat sessions
+const chatSessions = new Map<string, {
+  sessionId?: string;
+  abortController?: AbortController;
+}>();
+
+// Start a new chat session
+app.post('/api/chat', async (req, res) => {
+  const { message, sessionId } = req.body;
+
+  if (!message || typeof message !== 'string') {
+    res.status(400).json({ error: 'Message is required' });
+    return;
+  }
+
+  // Generate a unique chat ID for this conversation
+  const chatId = sessionId || `chat-${Date.now()}`;
+  const session = chatSessions.get(chatId) || {};
+  chatSessions.set(chatId, session);
+
+  console.log(`[${new Date().toISOString()}] CHAT: ${message.slice(0, 50)}...`);
+
+  // Set up SSE (Server-Sent Events) for streaming
+  res.setHeader('Content-Type', 'text/event-stream');
+  res.setHeader('Cache-Control', 'no-cache');
+  res.setHeader('Connection', 'keep-alive');
+  res.setHeader('X-Chat-Id', chatId);
+
+  try {
+    // Build query options
+    const queryOptions: Record<string, unknown> = {
+      allowedTools: ['Read', 'Write', 'Edit', 'Bash', 'Glob', 'Grep', 'WebSearch', 'WebFetch'],
+      permissionMode: 'acceptEdits',
+      cwd: PROJECT_ROOT,
+    };
+
+    // Resume existing session if available
+    if (session.sessionId) {
+      queryOptions.resume = session.sessionId;
+    }
+
+    // Run Claude Agent SDK
+    for await (const event of query({
+      prompt: message,
+      options: queryOptions,
+    })) {
+      // Send each event to the client
+      if (event.type === 'system' && 'session_id' in event) {
+        // Save session ID for continuation
+        session.sessionId = event.session_id as string;
+        res.write(`data: ${JSON.stringify({ type: 'system', sessionId: session.sessionId })}\n\n`);
+      } else if (event.type === 'assistant' && 'message' in event) {
+        // Stream assistant messages
+        const content = event.message;
+        res.write(`data: ${JSON.stringify({ type: 'assistant', content })}\n\n`);
+      } else if (event.type === 'result') {
+        // Final result - check if success or error
+        const result = event.subtype === 'success' ? event.result : `Error: ${event.subtype}`;
+        res.write(`data: ${JSON.stringify({ type: 'result', result, cost: event.total_cost_usd })}\n\n`);
+      }
+    }
+
+    res.write(`data: ${JSON.stringify({ type: 'done' })}\n\n`);
+    res.end();
+  } catch (error) {
+    console.error('Chat error:', error);
+    res.write(`data: ${JSON.stringify({ type: 'error', error: String(error) })}\n\n`);
+    res.end();
+  }
+});
+
+// Get chat session info
+app.get('/api/chat/:chatId', (req, res) => {
+  const session = chatSessions.get(req.params.chatId);
+  if (session) {
+    res.json({ chatId: req.params.chatId, hasSession: !!session.sessionId });
+  } else {
+    res.status(404).json({ error: 'Session not found' });
+  }
+});
+
+// Stop a running chat
+app.post('/api/chat/:chatId/stop', (req, res) => {
+  const session = chatSessions.get(req.params.chatId);
+  if (session?.abortController) {
+    session.abortController.abort();
+    res.json({ success: true });
+  } else {
+    res.status(404).json({ error: 'No active session' });
+  }
+});
+
+// Get Claude Code session history
+app.get('/api/sessions', async (_req, res) => {
+  try {
+    const homeDir = process.env.HOME || process.env.USERPROFILE || '';
+    const projectsDir = path.join(homeDir, '.claude', 'projects');
+
+    // Convert current project path to Claude's folder naming convention
+    // Windows: C:\Users\tocor\Documents\_repo\codemap -> C--Users-tocor-Documents--repo-codemap
+    // The pattern is: replace : and \ with -, then collapse multiple - into --
+    const projectFolder = PROJECT_ROOT
+      .replace(/:/g, '-')           // C: -> C-
+      .replace(/\\/g, '-')          // \ -> -
+      .replace(/\//g, '-')          // / -> - (for Unix)
+      .replace(/^-/, '')            // Remove leading -
+      .replace(/-_/g, '--');        // _repo -> -repo (underscore after dash becomes double dash)
+    const sessionDir = path.join(projectsDir, projectFolder);
+
+    if (!fs.existsSync(sessionDir)) {
+      res.json({ sessions: [], projectFolder });
+      return;
+    }
+
+    const files = fs.readdirSync(sessionDir)
+      .filter(f => f.endsWith('.jsonl') && !f.startsWith('agent-'))
+      .map(f => {
+        const filePath = path.join(sessionDir, f);
+        const stats = fs.statSync(filePath);
+        const sessionId = f.replace('.jsonl', '');
+
+        // Read first line to get summary
+        let summary = 'No summary';
+        try {
+          const content = fs.readFileSync(filePath, 'utf-8');
+          const firstLine = content.split('\n')[0];
+          if (firstLine) {
+            const data = JSON.parse(firstLine);
+            if (data.type === 'summary' && data.summary) {
+              summary = data.summary;
+            }
+          }
+        } catch {
+          // Ignore parse errors
+        }
+
+        return {
+          sessionId,
+          summary,
+          lastModified: stats.mtime.toISOString(),
+          size: stats.size
+        };
+      })
+      .sort((a, b) => new Date(b.lastModified).getTime() - new Date(a.lastModified).getTime());
+
+    res.json({ sessions: files, projectFolder });
+  } catch (error) {
+    console.error('Failed to get sessions:', error);
+    res.status(500).json({ error: 'Failed to get sessions' });
+  }
+});
+
+// Get sessions for a specific project folder
+app.get('/api/sessions/:projectFolder', async (req, res) => {
+  try {
+    const homeDir = process.env.HOME || process.env.USERPROFILE || '';
+    const projectsDir = path.join(homeDir, '.claude', 'projects');
+    const sessionDir = path.join(projectsDir, req.params.projectFolder);
+
+    if (!fs.existsSync(sessionDir)) {
+      res.json({ sessions: [], projectFolder: req.params.projectFolder });
+      return;
+    }
+
+    const files = fs.readdirSync(sessionDir)
+      .filter(f => f.endsWith('.jsonl') && !f.startsWith('agent-'))
+      .map(f => {
+        const filePath = path.join(sessionDir, f);
+        const stats = fs.statSync(filePath);
+        const sessionId = f.replace('.jsonl', '');
+
+        let summary = 'No summary';
+        try {
+          const content = fs.readFileSync(filePath, 'utf-8');
+          const firstLine = content.split('\n')[0];
+          if (firstLine) {
+            const data = JSON.parse(firstLine);
+            if (data.type === 'summary' && data.summary) {
+              summary = data.summary;
+            }
+          }
+        } catch {
+          // Ignore parse errors
+        }
+
+        return {
+          sessionId,
+          summary,
+          lastModified: stats.mtime.toISOString(),
+          size: stats.size
+        };
+      })
+      .sort((a, b) => new Date(b.lastModified).getTime() - new Date(a.lastModified).getTime());
+
+    res.json({ sessions: files, projectFolder: req.params.projectFolder });
+  } catch (error) {
+    console.error('Failed to get sessions:', error);
+    res.status(500).json({ error: 'Failed to get sessions' });
+  }
+});
+
+// Get session conversation history (past messages)
+app.get('/api/sessions/:projectFolder/:sessionId/messages', async (req, res) => {
+  try {
+    const homeDir = process.env.HOME || process.env.USERPROFILE || '';
+    const projectsDir = path.join(homeDir, '.claude', 'projects');
+    const sessionFile = path.join(projectsDir, req.params.projectFolder, `${req.params.sessionId}.jsonl`);
+
+    if (!fs.existsSync(sessionFile)) {
+      res.status(404).json({ error: 'Session not found' });
+      return;
+    }
+
+    const content = fs.readFileSync(sessionFile, 'utf-8');
+    const lines = content.split('\n').filter(line => line.trim());
+
+    const messages: Array<{ role: string; content: string; timestamp?: number }> = [];
+
+    for (const line of lines) {
+      try {
+        const data = JSON.parse(line);
+
+        // Extract user messages
+        if (data.type === 'human' && data.message?.content) {
+          const textContent = Array.isArray(data.message.content)
+            ? data.message.content
+                .filter((c: { type: string }) => c.type === 'text')
+                .map((c: { text: string }) => c.text)
+                .join('\n')
+            : String(data.message.content);
+
+          if (textContent.trim()) {
+            messages.push({
+              role: 'user',
+              content: textContent,
+              timestamp: data.timestamp
+            });
+          }
+        }
+
+        // Extract assistant messages
+        if (data.type === 'assistant' && data.message?.content) {
+          const textContent = Array.isArray(data.message.content)
+            ? data.message.content
+                .filter((c: { type: string }) => c.type === 'text')
+                .map((c: { text: string }) => c.text)
+                .join('\n')
+            : String(data.message.content);
+
+          if (textContent.trim()) {
+            messages.push({
+              role: 'assistant',
+              content: textContent,
+              timestamp: data.timestamp
+            });
+          }
+        }
+      } catch {
+        // Skip invalid JSON lines
+      }
+    }
+
+    res.json({ messages, sessionId: req.params.sessionId });
+  } catch (error) {
+    console.error('Failed to get session messages:', error);
+    res.status(500).json({ error: 'Failed to get session messages' });
+  }
+});
+
+// Get list of all projects with Claude Code history
+app.get('/api/projects', async (_req, res) => {
+  try {
+    const homeDir = process.env.HOME || process.env.USERPROFILE || '';
+    const projectsDir = path.join(homeDir, '.claude', 'projects');
+
+    if (!fs.existsSync(projectsDir)) {
+      res.json({ projects: [] });
+      return;
+    }
+
+    const folders = fs.readdirSync(projectsDir)
+      .filter(f => {
+        const folderPath = path.join(projectsDir, f);
+        return fs.statSync(folderPath).isDirectory();
+      })
+      .map(folder => {
+        const folderPath = path.join(projectsDir, folder);
+        const stats = fs.statSync(folderPath);
+
+        // Count session files (excluding agent- files)
+        const sessionCount = fs.readdirSync(folderPath)
+          .filter(f => f.endsWith('.jsonl') && !f.startsWith('agent-'))
+          .length;
+
+        // Convert folder name back to path for display
+        // C--Users-tocor-Documents--repo-codemap -> C:\Users\tocor\Documents\_repo\codemap
+        const displayPath = folder
+          .replace(/^([A-Z])-/, '$1:')  // C- -> C:
+          .replace(/--/g, '-_')          // -- -> -_ (temporary)
+          .replace(/-/g, '\\')           // - -> \
+          .replace(/-_/g, '_');          // -_ -> _ (restore underscores)
+
+        return {
+          folder,
+          displayPath,
+          sessionCount,
+          lastModified: stats.mtime.toISOString()
+        };
+      })
+      .filter(p => p.sessionCount > 0)
+      .sort((a, b) => new Date(b.lastModified).getTime() - new Date(a.lastModified).getTime());
+
+    // Also include info about which projects are currently hooked (have active agents)
+    const activeProjects = new Set<string>();
+    for (const state of agentStates.values()) {
+      // For now, we only know about the current project
+      activeProjects.add(PROJECT_ROOT);
+    }
+
+    res.json({
+      projects: folders,
+      currentProject: PROJECT_ROOT,
+      activeAgentCount: agentStates.size
+    });
+  } catch (error) {
+    console.error('Failed to get projects:', error);
+    res.status(500).json({ error: 'Failed to get projects' });
+  }
+});
+
 server.listen(PORT, () => {
   console.log(`
   CodeMap Server
@@ -516,5 +851,6 @@ server.listen(PORT, () => {
   WebSocket: ws://localhost:${PORT}/ws
   Project:   ${PROJECT_ROOT}
   Agents:    ${agentStates.size} restored
+  Chat:      /api/chat (POST)
   `);
 });

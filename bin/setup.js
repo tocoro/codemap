@@ -21,9 +21,10 @@ const CLIENT_PORT = 5173;
 // Hook paths (absolute - works for both tools)
 // Use Node.js scripts for cross-platform compatibility (Windows/Mac/Linux)
 // .cjs extension ensures CommonJS mode regardless of package.json "type": "module"
-const FILE_HOOK = path.join(CODEMAP_ROOT, 'hooks', 'file-activity-hook.cjs');
-const THINKING_HOOK = path.join(CODEMAP_ROOT, 'hooks', 'thinking-hook.cjs');
-const GIT_POST_COMMIT_HOOK = path.join(CODEMAP_ROOT, 'hooks', 'git-post-commit.sh');
+// Use forward slashes for cross-platform JSON compatibility (Windows accepts both / and \)
+const FILE_HOOK = path.join(CODEMAP_ROOT, 'hooks', 'file-activity-hook.cjs').replace(/\\/g, '/');
+const THINKING_HOOK = path.join(CODEMAP_ROOT, 'hooks', 'thinking-hook.cjs').replace(/\\/g, '/');
+const GIT_POST_COMMIT_HOOK = path.join(CODEMAP_ROOT, 'hooks', 'git-post-commit.sh').replace(/\\/g, '/');
 
 // Claude settings to merge
 const hooksConfig = {

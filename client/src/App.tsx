@@ -1,10 +1,11 @@
 // Main App component - CodeMap visualization application
 // Provides two views: Tree (force graph) and Hotel (isometric room)
-import { useState } from 'react';
+import { useState, useEffect } from 'react';
 import { BrowserRouter, Routes, Route, Link } from 'react-router-dom';
 import { FileGraph } from './components/FileGraph';
 import { ActivityLegend } from './components/ActivityLegend';
 import { HabboRoom } from './components/HabboRoom';
+import { ChatPane } from './components/ChatPane';
 import { getMuted, setMuted } from './sounds';
 
 // Mute button component
@@ -50,12 +51,12 @@ function TreeView() {
 }
 
 // NavLinks - Navigation buttons to switch between Tree and Hotel views
-function NavLinks() {
+function NavLinks({ rightOffset = 16 }: { rightOffset?: number }) {
   return (
     <div style={{
       position: 'absolute',
       top: 16,
-      right: 16,
+      right: rightOffset,
       zIndex: 20,
       display: 'flex',
       gap: 8
@@ -81,22 +82,39 @@ const navLinkStyle: React.CSSProperties = {
 
 // HotelView - Shows files as desks in an isometric hotel room with animated agents
 function HotelView() {
+  const [chatOpen, setChatOpen] = useState(false);
+  const [chatWidth, setChatWidth] = useState(() => {
+    const saved = localStorage.getItem('chatPaneWidth');
+    return saved ? parseInt(saved, 10) : 380;
+  });
+
+  // Save width to localStorage when it changes
+  useEffect(() => {
+    localStorage.setItem('chatPaneWidth', String(chatWidth));
+  }, [chatWidth]);
+
   return (
-    <>
-      <HabboRoom />
+    <div style={{ display: 'flex', height: '100vh', overflow: 'hidden' }}>
+      {/* Main content area */}
       <div style={{
-        position: 'absolute',
-        top: 16,
-        right: 16,
-        zIndex: 20,
-        display: 'flex',
-        gap: 8
+        flex: 1,
+        position: 'relative',
+        overflow: 'hidden',
+        marginRight: chatOpen ? `${chatWidth}px` : 0,
+        transition: chatOpen ? 'none' : 'margin-right 0.3s ease',
       }}>
-        <Link to="/" style={navLinkStyle}>Tree</Link>
-        <Link to="/hotel" style={navLinkStyle}>Hotel</Link>
-        <MuteButton />
+        <HabboRoom />
+        <NavLinks rightOffset={chatOpen ? 16 : 16} />
       </div>
-    </>
+
+      {/* Chat Pane */}
+      <ChatPane
+        isOpen={chatOpen}
+        onToggle={() => setChatOpen(!chatOpen)}
+        width={chatWidth}
+        onWidthChange={setChatWidth}
+      />
+    </div>
   );
 }
 
